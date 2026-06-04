@@ -1,0 +1,238 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<title>Péndulo doble analítico y configurable</title>
+<style>
+body{
+margin:0;
+background:#050505;
+color:white;
+font-family:Arial;
+overflow:hidden;
+}
+#ui{
+position:fixed;
+top:10px;
+left:10px;
+background:rgba(0,0,0,0.8);
+padding:12px;
+border-radius:8px;
+font-size:13px;
+}
+label{display:block;margin-top:6px}
+#stats{margin-top:10px;font-size:12px;line-height:1.4em;}
+input[type=range]{width:120px}
+span.value{display:inline-block;width:35px;text-align:right;margin-left:4px}
+</style>
+</head>
+<body>
+
+<div id="ui">
+<label>Péndulos: <span id="countVal" class="value">10</span>
+<input id="count" type="range" min="1" max="40" value="10"></label>
+
+<label>Gravedad: <span id="gVal" class="value">1</span>
+<input id="g" type="range" min="0" max="3" step="0.01" value="1"></label>
+
+<label>Longitud 1: <span id="l1Val" class="value">200</span>
+<input id="l1" type="range" min="50" max="300" value="200"></label>
+
+<label>Longitud 2: <span id="l2Val" class="value">200</span>
+<input id="l2" type="range" min="50" max="300" value="200"></label>
+
+<label>Masa 1: <span id="m1Val" class="value">10</span>
+<input id="m1" type="range" min="1" max="50" value="10"></label>
+
+<label>Masa 2: <span id="m2Val" class="value">10</span>
+<input id="m2" type="range" min="1" max="50" value="10"></label>
+
+<label>Fricción: <span id="dampVal" class="value">0.999</span>
+<input id="damping" type="range" min="0.995" max="1" step="0.0001" value="0.999"></label>
+
+<button onclick="reset()">Reset</button>
+<button onclick="randomize()">Random</button>
+<button onclick="toggle()">Pausa</button>
+
+<div id="stats"></div>
+</div>
+
+<canvas id="canvas"></canvas>
+
+<script>
+const canvas=document.getElementById("canvas")
+const ctx=canvas.getContext("2d")
+canvas.width=window.innerWidth
+canvas.height=window.innerHeight
+
+let originX=canvas.width/2
+let originY=canvas.height/2
+let zoom=1
+let paused=false
+let time=0
+
+// Valores iniciales
+let l1=200, l2=200, m1=10, m2=10, g=1, damping=0.999
+let pendulums=[]
+let maxTrace=200
+
+// Sliders y valores
+const sliders=[
+  {id:'count', val:'countVal'},
+  {id:'g', val:'gVal'},
+  {id:'l1', val:'l1Val'},
+  {id:'l2', val:'l2Val'},
+  {id:'m1', val:'m1Val'},
+  {id:'m2', val:'m2Val'},
+  {id:'damping', val:'dampVal'}
+]
+
+sliders.forEach(s=>{
+  const slider=document.getElementById(s.id)
+  const span=document.getElementById(s.val)
+  span.innerText=slider.value
+  slider.oninput=()=>{span.innerText=slider.value; updateValues()}
+})
+
+function updateValues(){
+  g=Number(document.getElementById('g').value)
+  l1=Number(document.getElementById('l1').value)
+  l2=Number(document.getElementById('l2').value)
+  m1=Number(document.getElementById('m1').value)
+  m2=Number(document.getElementById('m2').value)
+}
+
+function createPendulums(n){
+  pendulums=[]
+  for(let i=0;i<n;i++){
+    pendulums.push({
+      a1:Math.PI/2+i*0.0001,
+      a2:Math.PI/2,
+      v1:0, v2:0,
+      trace:[],
+      color:`hsl(${i*360/n},80%,60%)`
+    })
+  }
+}
+
+createPendulums(Number(document.getElementById('count').value))
+
+function physics(p){
+  let {a1,a2,v1,v2}=p
+  let num1=-g*(2*m1+m2)*Math.sin(a1)
+  let num2=-m2*g*Math.sin(a1-2*a2)
+  let num3=-2*Math.sin(a1-a2)*m2
+  let num4=v2*v2*l2+v1*v1*l1*Math.cos(a1-a2)
+  let den=l1*(2*m1+m2-m2*Math.cos(2*a1-2*a2))
+  let a1_a=(num1+num2+num3*num4)/den
+  num1=2*Math.sin(a1-a2)
+  num2=(v1*v1*l1*(m1+m2))
+  num3=g*(m1+m2)*Math.cos(a1)
+  num4=v2*v2*l2*m2*Math.cos(a1-a2)
+  den=l2*(2*m1+m2-m2*Math.cos(2*a1-2*a2))
+  let a2_a=(num1*(num2+num3+num4))/den
+
+  p.v1+=a1_a
+  p.v2+=a2_a
+  p.a1+=p.v1
+  p.a2+=p.v2
+
+  // Normalizar ángulos para evitar que desaparezcan
+  p.a1=(p.a1+Math.PI*2)%(Math.PI*2)
+  p.a2=(p.a2+Math.PI*2)%(Math.PI*2)
+}
+
+function energy(p){
+  let y1=-l1*Math.cos(p.a1)
+  let y2=y1-l2*Math.cos(p.a2)
+  let v1=l1*p.v1, v2=l2*p.v2
+  let T=0.5*m1*v1*v1 + 0.5*m2*v2*v2
+  let V=m1*g*y1 + m2*g*y2
+  return {T,V,total:T+V}
+}
+
+function draw(){
+  ctx.fillStyle="rgba(0,0,0,0.2)"
+  ctx.fillRect(0,0,canvas.width,canvas.height)
+  let totalEnergy=0, totalT=0, totalV=0, avgVel=0
+
+  for(let p of pendulums){
+    if(!paused) physics(p)
+    let x1=originX+zoom*l1*Math.sin(p.a1)
+    let y1=originY+zoom*l1*Math.cos(p.a1)
+    let x2=x1+zoom*l2*Math.sin(p.a2)
+    let y2=y1+zoom*l2*Math.cos(p.a2)
+    p.trace.push({x:x2,y:y2})
+    if(p.trace.length>maxTrace) p.trace.shift()
+
+    // dibujar estela
+    ctx.strokeStyle=p.color
+    ctx.beginPath()
+    for(let i=0;i<p.trace.length;i++){
+      const t=p.trace[i]
+      if(i==0) ctx.moveTo(t.x,t.y)
+      else ctx.lineTo(t.x,t.y)
+    }
+    ctx.stroke()
+
+    // dibujar brazos y masas
+    ctx.strokeStyle="white"; ctx.lineWidth=2
+    ctx.beginPath()
+    ctx.moveTo(originX,originY)
+    ctx.lineTo(x1,y1)
+    ctx.lineTo(x2,y2)
+    ctx.stroke()
+
+    ctx.fillStyle="red"
+    ctx.beginPath(); ctx.arc(x1,y1,8,0,Math.PI*2); ctx.fill()
+    ctx.fillStyle="yellow"
+    ctx.beginPath(); ctx.arc(x2,y2,10,0,Math.PI*2); ctx.fill()
+
+    // Analítica
+    let E=energy(p)
+    totalEnergy+=E.total
+    totalT+=E.T
+    totalV+=E.V
+    avgVel+=(Math.abs(p.v1)+Math.abs(p.v2))/2
+  }
+
+  time+=0.016
+
+  // Mostrar datos analíticos
+  document.getElementById('stats').innerHTML=
+    "Tiempo: "+time.toFixed(1)+" s<br>"+
+    "Energía total: "+(totalEnergy/pendulums.length).toFixed(2)+
+    " (T:"+ (totalT/pendulums.length).toFixed(2)+
+    ", V:"+ (totalV/pendulums.length).toFixed(2)+")<br>"+
+    "Velocidad media: "+(avgVel/pendulums.length).toFixed(2)+"<br>"+
+    "Péndulos: "+pendulums.length
+
+  requestAnimationFrame(draw)
+}
+
+draw()
+
+// Funciones de interacción
+function reset(){ createPendulums(Number(document.getElementById('count').value)); time=0 }
+function randomize(){
+  for(let p of pendulums){
+    p.a1=Math.random()*Math.PI*2
+    p.a2=Math.random()*Math.PI*2
+    p.v1=(Math.random()-0.5)
+    p.v2=(Math.random()-0.5)
+    p.trace=[]
+  }
+  time=0
+}
+function toggle(){ paused=!paused }
+
+// Zoom con rueda
+canvas.addEventListener("wheel",e=>{
+  zoom+=e.deltaY*-0.001
+  zoom=Math.max(0.2,Math.min(3,zoom))
+})
+
+</script>
+
+</body>
+</html>
